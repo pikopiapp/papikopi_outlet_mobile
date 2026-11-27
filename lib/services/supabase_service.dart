@@ -759,7 +759,7 @@ class SupabaseService {
       var query = _client
           .from('sales')
           .select(
-            'id, outlet_id, barista_id, total_amount, payment_method, created_at, outlets(name)',
+            'id, outlet_id, barista_id, total_amount, hpp_total, payment_method, created_at, outlets(name)',
           )
           .gte('created_at', startUtc.toIso8601String())
           .lt('created_at', endUtc.toIso8601String());
@@ -2443,6 +2443,38 @@ class SupabaseService {
       }
 
       return enrichedAssignments;
+    } catch (e) {
+      return [];
+    }
+  }
+
+  /// Active investor assignments, optionally limited to the given outlets.
+  /// The manager dashboard uses this to total the day's investor share
+  /// without knowing which investors hold the outlets.
+  Future<List<Map<String, dynamic>>> getActiveInvestorAssignments({
+    List<String>? outletIds,
+  }) async {
+    if (!_isInitialized) {
+      return [];
+    }
+
+    final ids = outletIds?.where((id) => id.isNotEmpty).toList();
+    if (ids != null && ids.isEmpty) return [];
+
+    try {
+      var query = _client
+          .from('investor_assignments')
+          .select(
+            'investor_id, outlet_id, margin_percentage, start_date, status, created_at',
+          )
+          .eq('status', 'active');
+      if (ids != null) {
+        query = query.inFilter('outlet_id', ids);
+      }
+      final response = await query.order('created_at', ascending: false);
+      return (response as List<dynamic>)
+          .whereType<Map<String, dynamic>>()
+          .toList();
     } catch (e) {
       return [];
     }

@@ -31,6 +31,7 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
   double baristaBonusTotal = 0;
   double baristaMealTotal = 0;
   double baristaDepositTotal = 0;
+  double investorShareTotal = 0;
   List<Map<String, dynamic>> activeOutlets = [];
   List<Map<String, dynamic>> recentTransactions = [];
   List<Map<String, dynamic>> topOutlets = [];
@@ -115,6 +116,8 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
       var salesTotal = 0.0;
       final outletSales = <String, double>{};
       final outletNames = <String, String>{};
+      final outletOmset = <String, double>{};
+      final outletHpp = <String, double>{};
       for (final sale in rows) {
         final amount = (sale['total_amount'] as num?)?.toDouble() ?? 0;
         salesTotal += amount;
@@ -123,6 +126,13 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
         outletSales[oid] = (outletSales[oid] ?? 0) + amount;
         outletNames[oid] =
             (sale['outlets'] as Map?)?['name'] as String? ?? 'Unknown';
+        // The investor share excludes GRATIS sales, same as getHppSummary.
+        if ((sale['payment_method'] as String?)?.toUpperCase() != 'GRATIS') {
+          outletOmset[oid] = (outletOmset[oid] ?? 0) + amount;
+          outletHpp[oid] =
+              (outletHpp[oid] ?? 0) +
+              ((sale['hpp_total'] as num?)?.toDouble() ?? 0);
+        }
       }
 
       final ranked = outletSales.entries.toList()
@@ -167,6 +177,49 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
         mealTotal += calculateMealAllowance(omset);
       }
 
+      // Total investor share for the day, computed like the investor app:
+      // outlet-level bonus and meal allowance, then each active assignment's
+      // margin. Assignments come newest first, so the first row per
+      // investor/outlet wins and duplicate rows are not counted twice.
+      final assignments = await supabaseService.getActiveInvestorAssignments(
+        outletIds: outletOmset.keys.toList(),
+      );
+      final seenAssignments = <String>{};
+      final marginsByOutlet = <String, List<double>>{};
+      for (final assignment in assignments) {
+        final investorId = assignment['investor_id'] as String? ?? '';
+        final outletId = assignment['outlet_id'] as String? ?? '';
+        if (investorId.isEmpty || outletId.isEmpty) continue;
+        if (!seenAssignments.add('$investorId|$outletId')) continue;
+        final startText = assignment['start_date'] as String?;
+        final parsedStart = startText == null
+            ? null
+            : DateTime.tryParse(startText);
+        if (parsedStart != null) {
+          final startDay = DateTime(
+            parsedStart.year,
+            parsedStart.month,
+            parsedStart.day,
+          );
+          if (startDay.isAfter(selectedDate)) continue;
+        }
+        marginsByOutlet.putIfAbsent(outletId, () => []).add(
+          (assignment['margin_percentage'] as num?)?.toDouble() ?? 0,
+        );
+      }
+      var investorTotal = 0.0;
+      for (final entry in marginsByOutlet.entries) {
+        final omset = outletOmset[entry.key] ?? 0;
+        if (omset <= 0) continue;
+        final hpp = outletHpp[entry.key] ?? 0;
+        final bonus = calculateBonus(omset, isHoliday: isHoliday).totalBonus;
+        final meal = calculateMealAllowance(omset);
+        final netProfit = omset - hpp - bonus - meal;
+        for (final margin in entry.value) {
+          investorTotal += netProfit * margin / 100;
+        }
+      }
+
       final recent = rows.take(5).map((sale) {
         final oid = sale['outlet_id'] as String? ?? '';
         return <String, dynamic>{
@@ -190,6 +243,7 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
         baristaBonusTotal = bonusTotal;
         baristaMealTotal = mealTotal;
         baristaDepositTotal = cashTotal - bonusTotal - mealTotal;
+        investorShareTotal = investorTotal;
         recentTransactions = recent;
         topOutlets = top;
         activeOutlets = outletNames.entries
@@ -711,6 +765,11 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
                             _buildSummaryRow(
                               'Total Uang Makan',
                               currencyFormat.format(baristaMealTotal),
+                            ),
+                            _buildSummaryRow(
+                              'Total Bagian Investor',
+                              currencyFormat.format(investorShareTotal),
+                              valueColor: AppColors.primary,
                               isLast: true,
                             ),
                           ],
