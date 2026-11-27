@@ -29,10 +29,9 @@ class _InvestorHomeScreenState extends State<InvestorHomeScreen>
   double _profitMonth = 0;
   double _profitToday = 0;
   double _salesToday = 0;
-  Map<String, dynamic> _summaryToday = {};
   Map<String, dynamic> _summaryMonth = {};
-  Map<String, double> _baristaCostsToday = {};
   Map<String, double> _baristaCostsMonth = {};
+  List<_GerobakDayShare> _todayShares = [];
 
   @override
   void initState() {
@@ -102,27 +101,52 @@ class _InvestorHomeScreenState extends State<InvestorHomeScreen>
         ? today
         : DateTime(selectedMonth.year, selectedMonth.month + 1, 0);
 
-    final hppDay = await supabaseService.getHppSummary(
-      outletId: gerobak.outletId,
-      startDate: dayWin.start,
-      endDate: nowUtc,
-      assignmentStartDate: gerobak.startDate,
+    // Each gerobak has its own margin, so the daily share is computed per
+    // outlet and only then summed for the "Hari Ini" card. Assignments arrive
+    // newest first; the first row per outlet is the current one, and summing
+    // duplicate rows would count the same gerobak twice.
+    final gerobakByOutlet = <String, InvestorGerobak>{};
+    for (final g in _gerobakList) {
+      gerobakByOutlet.putIfAbsent(g.outletId, () => g);
+    }
+    final dayShares = await Future.wait(
+      gerobakByOutlet.values.map((g) async {
+        final hpp = await supabaseService.getHppSummary(
+          outletId: g.outletId,
+          startDate: dayWin.start,
+          endDate: nowUtc,
+          assignmentStartDate: g.startDate,
+        );
+        final costs = await supabaseService.getInvestorBaristaCostSummary(
+          outletId: g.outletId,
+          startBusinessDate: today,
+          endBusinessDate: today,
+          assignmentStartDate: g.startDate,
+          outletLevelBonus: true,
+        );
+        return _GerobakDayShare(
+          gerobak: g,
+          summary: hpp,
+          baristaCosts: costs,
+          share: _investorProfit(hpp, costs, g.marginPercentage),
+        );
+      }),
     );
+
+    _GerobakDayShare? selectedDay;
+    for (final item in dayShares) {
+      if (item.gerobak.outletId == gerobak.outletId) {
+        selectedDay = item;
+        break;
+      }
+    }
+
     final hppMonth = await supabaseService.getHppSummary(
       outletId: gerobak.outletId,
       startDate: monthStartUtc,
       endDate: monthEndUtc,
       assignmentStartDate: gerobak.startDate,
     );
-
-    final baristaCostsToday = await supabaseService
-        .getInvestorBaristaCostSummary(
-          outletId: gerobak.outletId,
-          startBusinessDate: today,
-          endBusinessDate: today,
-          assignmentStartDate: gerobak.startDate,
-          outletLevelBonus: true,
-        );
     final baristaCostsMonth = await supabaseService
         .getInvestorBaristaCostSummary(
           outletId: gerobak.outletId,
@@ -132,11 +156,11 @@ class _InvestorHomeScreenState extends State<InvestorHomeScreen>
           outletLevelBonus: true,
         );
 
-    final salesToday = (hppDay['totalSales'] as num?)?.toDouble() ?? 0.0;
-    final profitToday = _investorProfit(
-      hppDay,
-      baristaCostsToday,
-      gerobak.marginPercentage,
+    final salesToday =
+        (selectedDay?.summary['totalSales'] as num?)?.toDouble() ?? 0.0;
+    final profitToday = dayShares.fold<double>(
+      0,
+      (sum, item) => sum + item.share,
     );
     final profitMonth = _investorProfit(
       hppMonth,
@@ -149,10 +173,9 @@ class _InvestorHomeScreenState extends State<InvestorHomeScreen>
       _salesToday = salesToday;
       _profitToday = profitToday;
       _profitMonth = profitMonth;
-      _summaryToday = hppDay;
       _summaryMonth = hppMonth;
-      _baristaCostsToday = baristaCostsToday;
       _baristaCostsMonth = baristaCostsMonth;
+      _todayShares = dayShares;
     });
   }
 
@@ -169,13 +192,33 @@ class _InvestorHomeScreenState extends State<InvestorHomeScreen>
   }
 
   void _showProfitDetails({required bool monthly}) {
-    final outlet = _selected;
-    if (outlet == null) return;
-
     final today = InvestorPeriod.businessDayNow();
     final periodLabel = monthly
         ? _monthLabel(_selectedMonth)
         : '${today.day} ${_monthLabel(today).split(' ').first} ${today.year}';
+
+    if (!monthly) {
+      showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text('Detil Bagian Investor $periodLabel'),
+          content: SizedBox(
+            width: 360,
+            child: SingleChildScrollView(child: _buildTodayProfitDetails()),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Tutup'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
+    final outlet = _selected;
+    if (outlet == null) return;
 
     showDialog<void>(
       context: context,
@@ -186,8 +229,8 @@ class _InvestorHomeScreenState extends State<InvestorHomeScreen>
           child: _buildProfitDetails(
             context,
             outlet,
-            monthly ? _summaryMonth : _summaryToday,
-            monthly ? _baristaCostsMonth : _baristaCostsToday,
+            _summaryMonth,
+            _baristaCostsMonth,
           ),
         ),
         actions: [
@@ -198,6 +241,61 @@ class _InvestorHomeScreenState extends State<InvestorHomeScreen>
         ],
       ),
     );
+  }
+
+  Widget _buildTodayProfitDetails() {
+    if (_todayShares.isEmpty) {
+      return const Text('Belum ada gerobak pada akun investor ini.');
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var i = 0; i < _todayShares.length; i++) ...[
+          if (i > 0) const Divider(height: 24),
+          Text(
+            _todayShares[i].gerobak.name,
+            style: Theme.of(context).textTheme.titleSmall,
+          ),
+          const SizedBox(height: 8),
+          ..._buildShareRows(_todayShares[i]),
+        ],
+        const Divider(height: 24, thickness: 1),
+        _ProfitDetailRow(
+          label: 'Total bagian investor',
+          amount: _profitToday,
+          emphasized: true,
+        ),
+      ],
+    );
+  }
+
+  List<Widget> _buildShareRows(_GerobakDayShare item) {
+    final sales = (item.summary['totalSales'] as num?)?.toDouble() ?? 0.0;
+    final grossProfit = (item.summary['totalProfit'] as num?)?.toDouble() ?? 0.0;
+    final bonus = item.baristaCosts['bonus'] ?? 0.0;
+    final mealAllowance = item.baristaCosts['mealAllowance'] ?? 0.0;
+    final netProfit = grossProfit - bonus - mealAllowance;
+    return [
+      _ProfitDetailRow(label: 'Omset', amount: sales),
+      _ProfitDetailRow(label: 'Laba kotor', amount: grossProfit),
+      _ProfitDetailRow(label: 'Bonus Barista', amount: bonus),
+      _ProfitDetailRow(
+        label: 'Operasional Barista (Uang Makan)',
+        amount: mealAllowance,
+      ),
+      _ProfitDetailRow(
+        label: 'Laba bersih',
+        amount: netProfit,
+        emphasized: true,
+      ),
+      _ProfitDetailRow(
+        label:
+            'Bagian investor (${item.gerobak.marginPercentage.toStringAsFixed(0)}%)',
+        amount: item.share,
+        emphasized: true,
+      ),
+    ];
   }
 
   Widget _buildProfitDetails(
@@ -417,7 +515,9 @@ class _InvestorHomeScreenState extends State<InvestorHomeScreen>
             valueColor: _profitToday < 0
                 ? const Color(0xFFDC2626)
                 : const Color(0xFF16A34A),
-            title: 'Bagian Investor Hari Ini',
+            title: _todayShares.length > 1
+                ? 'Bagian Investor Hari Ini (Semua Gerobak)'
+                : 'Bagian Investor Hari Ini',
             value: InvestorPeriod.rupiah(_profitToday),
             trendUp: _profitToday > 0
                 ? true
@@ -563,6 +663,20 @@ class _InvestorHomeScreenState extends State<InvestorHomeScreen>
       ),
     );
   }
+}
+
+class _GerobakDayShare {
+  const _GerobakDayShare({
+    required this.gerobak,
+    required this.summary,
+    required this.baristaCosts,
+    required this.share,
+  });
+
+  final InvestorGerobak gerobak;
+  final Map<String, dynamic> summary;
+  final Map<String, double> baristaCosts;
+  final double share;
 }
 
 class _MonthChoice extends StatelessWidget {
