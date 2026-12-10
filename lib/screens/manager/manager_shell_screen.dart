@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../../models/user.dart';
+import '../../providers/auth_provider.dart';
 import '../../services/supabase_service.dart';
 import '../../theme/thema.dart';
 import '../../widgets/header.dart';
@@ -52,6 +55,114 @@ class _ManagerShellScreenState extends State<ManagerShellScreen> {
     );
   }
 
+  /// Admin "Login As": pick a barista, keep the admin session alive, and open
+  /// the barista app under that outlet's context (view + edit, no logout).
+  Future<void> _handleLoginAs() async {
+    final auth = context.read<AuthProvider>();
+    final admin = auth.signedInUser ?? auth.currentUser;
+    if (admin == null) return;
+
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const Center(child: CircularProgressIndicator()),
+    );
+
+    List<Map<String, dynamic>> baristas = const [];
+    Map<String, String> outletNames = const {};
+    try {
+      final results = await Future.wait([
+        _supabaseService.getAllBaristas(),
+        _supabaseService.getOutlets(),
+      ]);
+      baristas = results[0];
+      outletNames = {
+        for (final outlet in results[1])
+          outlet['id'] as String: outlet['name'] as String? ?? '',
+      };
+    } catch (e) {
+      baristas = const [];
+    }
+
+    if (!mounted) return;
+    Navigator.of(context, rootNavigator: true).pop();
+
+    final options = baristas
+        .where(
+          (row) =>
+              row['is_active'] != false &&
+              ((row['outlet_id'] as String?) ?? '').isNotEmpty,
+        )
+        .map(
+          (row) => {
+            ...row,
+            'outlet_name':
+                outletNames[row['outlet_id'] as String? ?? ''] ?? 'Tanpa outlet',
+          },
+        )
+        .toList()
+      ..sort((a, b) {
+        final byOutlet = (a['outlet_name'] as String).compareTo(
+          b['outlet_name'] as String,
+        );
+        if (byOutlet != 0) return byOutlet;
+        return (a['name'] as String? ?? '').compareTo(
+          b['name'] as String? ?? '',
+        );
+      });
+
+    if (options.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Belum ada barista yang bisa dipilih')),
+      );
+      return;
+    }
+
+    final selected = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Login As...'),
+        contentPadding: const EdgeInsets.only(top: 12),
+        content: SizedBox(
+          width: double.maxFinite,
+          height: 420,
+          child: ListView.separated(
+            itemCount: options.length,
+            separatorBuilder: (context, index) => const Divider(height: 1),
+            itemBuilder: (_, index) {
+              final option = options[index];
+              final name = option['name'] as String? ?? 'Barista';
+              return ListTile(
+                leading: CircleAvatar(
+                  backgroundColor: AppColors.primary,
+                  child: Text(
+                    name.isNotEmpty ? name[0].toUpperCase() : '?',
+                    style: const TextStyle(color: Colors.white),
+                  ),
+                ),
+                title: Text(name),
+                subtitle: Text(option['outlet_name'] as String),
+                onTap: () => Navigator.of(dialogContext).pop(option),
+              );
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Batal'),
+          ),
+        ],
+      ),
+    );
+
+    if (selected == null || !mounted) return;
+
+    auth.startImpersonation(User.fromJson(selected));
+    Navigator.of(context).pushReplacementNamed('/shell');
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -59,6 +170,7 @@ class _ManagerShellScreenState extends State<ManagerShellScreen> {
         onLogout: _handleLogout,
         onSettings: _handleSettings,
         onMessages: _handleMessages,
+        onLoginAs: _handleLoginAs,
       ),
       body: _screens[_selectedIndex],
       bottomNavigationBar: BottomNavigationBar(

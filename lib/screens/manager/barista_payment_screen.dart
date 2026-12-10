@@ -71,6 +71,15 @@ class _BaristaPaymentScreenState extends State<BaristaPaymentScreen> {
     }
   }
 
+  /// Sort key: the gerobak number embedded in the outlet name ("Papi 2205"
+  /// -> 2205). Rows without a number sort last.
+  int _gerobakNumber(Map<String, dynamic> payment) {
+    final outlet = payment['outlet']?.toString() ?? '';
+    final match = RegExp(r'(\d+)').firstMatch(outlet);
+    if (match == null) return 1 << 30;
+    return int.tryParse(match.group(1)!) ?? (1 << 30);
+  }
+
   Future<void> _loadBaristaPayments() async {
     setState(() => _isLoading = true);
     try {
@@ -80,6 +89,15 @@ class _BaristaPaymentScreenState extends State<BaristaPaymentScreen> {
       final payments = await _supabaseService.getAllBaristaPayments(
         selectedDate: _selectedDate,
       );
+
+      // Owner request: order the payment list by gerobak number, not by name.
+      payments.sort((a, b) {
+        final byGerobak = _gerobakNumber(a).compareTo(_gerobakNumber(b));
+        if (byGerobak != 0) return byGerobak;
+        return (a['name']?.toString() ?? '').compareTo(
+          b['name']?.toString() ?? '',
+        );
+      });
 
       debugPrint(
         'DEBUG _loadBaristaPayments - Received payments: ${payments.length}',

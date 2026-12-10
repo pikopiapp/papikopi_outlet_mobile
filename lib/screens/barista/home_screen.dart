@@ -566,6 +566,10 @@ class _HomeScreenState extends State<HomeScreen>
     final weekSales = (weeklyData['amount'] as num?)?.toDouble() ?? 0.0;
     final monthSales = (monthlyData['amount'] as num?)?.toDouble() ?? 0.0;
     final totalTransactions = (dailyData['count'] as num?)?.toInt() ?? 0;
+    final monthlyGrade = (monthlyData['grade'] as String?) ?? 'C';
+    final monthlyWorkingDays =
+        (monthlyData['workingDays'] as num?)?.toInt() ?? 0;
+    final monthlyProjection = (monthlyData['projection'] as num?)?.toInt() ?? 0;
 
     final yesterdaySales =
         (_yesterdaySalesData?['amount'] as num?)?.toDouble() ?? 0.0;
@@ -651,6 +655,12 @@ class _HomeScreenState extends State<HomeScreen>
                 amount: monthSales.toInt(),
                 icon: Icons.date_range,
                 color: AppColors.primaryLight,
+              ),
+              Divider(color: AppColors.altSurface, height: 16),
+              _buildGradeRow(
+                grade: monthlyGrade,
+                workingDays: monthlyWorkingDays,
+                projection: monthlyProjection,
               ),
               Divider(color: AppColors.altSurface, height: 16),
               _buildSalesRow(
@@ -1044,6 +1054,80 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
+  // ==================== GRADE ====================
+  // Same projection rule as the web "Performa" report:
+  // omzet bulan ini ÷ hari kerja × 26, lalu dipetakan ke kelas.
+  static const Map<String, Color> _gradeColors = {
+    'VIBE': Color(0xFF9333EA),
+    'A': Color(0xFF3B82F6),
+    'B': Color(0xFF16A34A),
+    'C': Color(0xFFEF4444),
+  };
+
+  Widget _buildGradeRow({
+    required String grade,
+    required int workingDays,
+    required int projection,
+  }) {
+    final color = _gradeColors[grade] ?? _gradeColors['C']!;
+    return Row(
+      children: [
+        Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.15),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: color.withValues(alpha: 0.3), width: 1),
+          ),
+          child: Icon(Icons.workspace_premium, color: color, size: 22),
+        ),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Kelas Performa',
+                style: TextStyle(
+                  color: AppColors.textSecondary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                workingDays > 0
+                    ? 'Proyeksi ${_formatCurrency(projection.toDouble())} · $workingDays hari kerja'
+                    : 'Belum ada transaksi bulan ini',
+                style: const TextStyle(
+                  color: AppColors.textSecondary,
+                  fontSize: 11,
+                ),
+              ),
+            ],
+          ),
+        ),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: color.withValues(alpha: 0.5)),
+          ),
+          child: Text(
+            grade,
+            style: TextStyle(
+              color: color,
+              fontSize: 13,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.5,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   void _handleProfile() {
     Navigator.of(
       context,
@@ -1078,6 +1162,16 @@ class _HomeScreenState extends State<HomeScreen>
               Navigator.pop(context);
 
               final auth = context.read<AuthProvider>();
+              // During admin "Login As" the real session belongs to the admin,
+              // so "Logout" only leaves the impersonated barista context.
+              if (auth.isImpersonating) {
+                auth.endImpersonation();
+                if (mounted) {
+                  Navigator.pushReplacementNamed(context, '/manager');
+                }
+                return;
+              }
+
               await auth.signOut();
 
               if (mounted) {

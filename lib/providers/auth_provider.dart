@@ -5,13 +5,31 @@ import '../services/supabase_service.dart';
 
 class AuthProvider extends ChangeNotifier {
   User? _currentUser;
+  // Admin "Login As": the signed-in admin keeps the live session, while every
+  // screen reads the impersonated barista as currentUser.
+  User? _impersonatedUser;
   bool _isLoading = false;
   String? _error;
 
-  User? get currentUser => _currentUser;
+  User? get currentUser => _impersonatedUser ?? _currentUser;
+  User? get signedInUser => _currentUser;
+  bool get isImpersonating => _impersonatedUser != null;
+  User? get impersonator => _impersonatedUser != null ? _currentUser : null;
   bool get isLoading => _isLoading;
   String? get error => _error;
   bool get isAuthenticated => _currentUser != null;
+
+  /// Switch the app into the given barista's context without signing the
+  /// admin out. The admin session (and its permissions) stays live.
+  void startImpersonation(User target) {
+    _impersonatedUser = target;
+    notifyListeners();
+  }
+
+  void endImpersonation() {
+    _impersonatedUser = null;
+    notifyListeners();
+  }
 
   final _authService = AuthService();
   final _supabaseService = SupabaseService();
@@ -120,6 +138,7 @@ class AuthProvider extends ChangeNotifier {
       await _supabaseService.signOut();
       await _authService.clearUser();
       _currentUser = null;
+      _impersonatedUser = null;
       notifyListeners();
     } catch (e) {
       _error = e.toString();

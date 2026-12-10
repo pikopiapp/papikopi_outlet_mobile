@@ -113,6 +113,13 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
         endUtc: win.end,
       );
 
+      // Owner rule: an outlet counts as active when it loaded stock that day
+      // (allocation or barista Tambah Stok request), not when it made sales.
+      final loadedOutletIds = await supabaseService.getOutletsWithStockLoading(
+        startUtc: win.start,
+        endUtc: win.end,
+      );
+
       var salesTotal = 0.0;
       final outletSales = <String, double>{};
       final outletNames = <String, String>{};
@@ -246,8 +253,8 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
         investorShareTotal = investorTotal;
         recentTransactions = recent;
         topOutlets = top;
-        activeOutlets = outletNames.entries
-            .map((entry) => {'id': entry.key, 'name': entry.value})
+        activeOutlets = loadedOutletIds
+            .map((id) => {'id': id, 'name': outletNames[id] ?? ''})
             .toList();
         isLoading = false;
       });

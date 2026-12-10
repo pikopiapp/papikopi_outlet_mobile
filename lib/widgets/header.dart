@@ -7,6 +7,7 @@ class PapikopiAppBar extends AppBar {
   final VoidCallback? onSettings;
   final VoidCallback? onRefresh;
   final VoidCallback? onMessages;
+  final VoidCallback? onLoginAs;
   final List<Widget>? additionalActions;
   final String? titleText;
 
@@ -16,6 +17,7 @@ class PapikopiAppBar extends AppBar {
     this.onSettings,
     this.onRefresh,
     this.onMessages,
+    this.onLoginAs,
     this.additionalActions,
     this.titleText,
     super.key,
@@ -44,6 +46,7 @@ class PapikopiAppBar extends AppBar {
            onSettings,
            onRefresh,
            onMessages,
+           onLoginAs,
            additionalActions,
          ),
        );
@@ -54,6 +57,7 @@ class PapikopiAppBar extends AppBar {
     VoidCallback? onSettings,
     VoidCallback? onRefresh,
     VoidCallback? onMessages,
+    VoidCallback? onLoginAs,
     List<Widget>? additionalActions,
   ) {
     final actions = <Widget>[];
@@ -79,11 +83,13 @@ class PapikopiAppBar extends AppBar {
       actions.add(_RefreshButton(onRefresh: onRefresh));
     }
 
-    // Menu button (Profile, Setting, Logout)
+    // Menu button (Login As, Profile, Setting, Logout)
     actions.add(
       PopupMenuButton(
         onSelected: (value) {
-          if (value == 'profile' && onProfile != null) {
+          if (value == 'loginAs' && onLoginAs != null) {
+            onLoginAs();
+          } else if (value == 'profile' && onProfile != null) {
             onProfile();
           } else if (value == 'settings' && onSettings != null) {
             onSettings();
@@ -92,6 +98,17 @@ class PapikopiAppBar extends AppBar {
           }
         },
         itemBuilder: (_) => [
+          if (onLoginAs != null)
+            PopupMenuItem(
+              value: 'loginAs',
+              child: Row(
+                children: [
+                  const Icon(Icons.switch_account, color: AppColors.primary),
+                  const SizedBox(width: 8),
+                  const Text('Login As...'),
+                ],
+              ),
+            ),
           PopupMenuItem(
             value: 'profile',
             child: Row(

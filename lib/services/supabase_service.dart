@@ -855,14 +855,17 @@ class SupabaseService {
     }
   }
 
-  /// Get all baristas (used for assignment availability if needed later).
+  /// Get all baristas (used for assignment availability and admin Login As).
   Future<List<Map<String, dynamic>>> getAllBaristas() async {
     if (!_isInitialized) return [];
 
     try {
       final response = await _client
           .from('users')
-          .select('id, name, email, role, outlet_id')
+          .select(
+            'id, name, email, role, outlet_id, is_active, avatar_url, '
+            'created_at, updated_at',
+          )
           .eq('role', 'barista');
 
       return List<Map<String, dynamic>>.from(response);
@@ -3467,21 +3470,13 @@ class SupabaseService {
     required DateTime selectedDate,
   }) async {
     if (!_isInitialized) {
-      return {
-        'daily': {'amount': 0.0, 'count': 0, 'cash': 0.0, 'qris': 0.0},
-        'weekly': {'amount': 0.0, 'count': 0, 'cash': 0.0, 'qris': 0.0},
-        'monthly': {'amount': 0.0, 'count': 0, 'cash': 0.0, 'qris': 0.0},
-      };
+      return _emptyRevenuePayload();
     }
 
     try {
       if (outletId.isEmpty) {
         print('ERROR getRevenueData: Outlet ID is empty');
-        return {
-          'daily': {'amount': 0.0, 'count': 0, 'cash': 0.0, 'qris': 0.0},
-          'weekly': {'amount': 0.0, 'count': 0, 'cash': 0.0, 'qris': 0.0},
-          'monthly': {'amount': 0.0, 'count': 0, 'cash': 0.0, 'qris': 0.0},
-        };
+        return _emptyRevenuePayload();
       }
 
       // Get outlet's business_day_start_hour
@@ -3493,19 +3488,18 @@ class SupabaseService {
 
       if (outletData == null) {
         print('ERROR getRevenueData: Outlet not found for id=$outletId');
-        return {
-          'daily': {'amount': 0.0, 'count': 0, 'cash': 0.0, 'qris': 0.0},
-          'weekly': {'amount': 0.0, 'count': 0, 'cash': 0.0, 'qris': 0.0},
-          'monthly': {'amount': 0.0, 'count': 0, 'cash': 0.0, 'qris': 0.0},
-        };
+        return _emptyRevenuePayload();
       }
 
       final businessDayStartHour =
           (outletData['business_day_start_hour'] as int?) ?? 4;
 
-      // IMPORTANT: Calculate business day in LOCAL time first, then convert to UTC for query
-      // This ensures we respect the device's timezone
-      // selectedDate comes as LOCAL time from DateTime.now() on device
+      // IMPORTANT: `sales.created_at` holds naive UTC wall time (no offset),
+      // so the business-day window is built directly in UTC:
+      // 04:00 WIB on day D == DateTime.utc(y, m, d, 4) - 7 hours.
+      // Converting a local DateTime (previous approach) shifted the window by
+      // the device's timezone offset whenever the phone was not set to WIB,
+      // which made the totals on the barista home screen wrong.
       final baseDate = _baseDateForBusinessDay(
         selectedDate,
         businessDayStartHour,
@@ -3514,55 +3508,15 @@ class SupabaseService {
       final month = baseDate.month;
       final day = baseDate.day;
 
-      // Calculate daily range in LOCAL time
-      DateTime dailyStartLocal;
-      DateTime dailyEndLocal;
-
-      if (businessDayStartHour >= 12) {
-        // Afternoon start: business day is from YESTERDAY@startHour to TODAY@startHour
-        dailyStartLocal = DateTime(
-          year,
-          month,
-          day - 1,
-          businessDayStartHour,
-          0,
-          0,
-        );
-        dailyEndLocal = DateTime(year, month, day, businessDayStartHour, 0, 0);
-      } else {
-        // Morning start: business day is from TODAY@startHour to TOMORROW@startHour
-        dailyStartLocal = DateTime(
-          year,
-          month,
-          day,
-          businessDayStartHour,
-          0,
-          0,
-        );
-        dailyEndLocal = DateTime(
-          year,
-          month,
-          day + 1,
-          businessDayStartHour,
-          0,
-          0,
-        );
-      }
-
-      dailyEndLocal = dailyEndLocal.subtract(const Duration(milliseconds: 1));
-
-      // Convert to UTC for database query
-      final dailyStart = dailyStartLocal.toUtc();
-      final dailyEnd = dailyEndLocal.toUtc();
-
-      print('DEBUG getRevenueData: businessDayStartHour=$businessDayStartHour');
-      print(
-        'DEBUG getRevenueData: selectedDate=$selectedDate (local device time)',
-      );
-      print('DEBUG getRevenueData: dailyStartLocal=$dailyStartLocal');
-      print(
-        'DEBUG getRevenueData: dailyStart=${dailyStart.toIso8601String()} (UTC for query)',
-      );
+      final dailyStart = DateTime.utc(
+        year,
+        month,
+        day,
+        businessDayStartHour,
+      ).subtract(const Duration(hours: 7));
+      // Half-open window [start, end) — a sale at exactly the next business
+      // day's opening hour belongs to the next day.
+      final dailyEnd = dailyStart.add(const Duration(days: 1));
 
       // Query daily sales
       final dailyResponse = await _fetchAllPaged(
@@ -3571,32 +3525,12 @@ class SupabaseService {
             .select('payment_method, total_amount, created_at, outlet_id')
             .eq('outlet_id', outletId)
             .gte('created_at', dailyStart.toIso8601String())
-            .lte('created_at', dailyEnd.toIso8601String())
+            .lt('created_at', dailyEnd.toIso8601String())
             .order('id'),
       );
 
-      // Calculate weekly (last 7 business days)
-      DateTime weeklyStartLocal;
-      if (businessDayStartHour >= 12) {
-        weeklyStartLocal = DateTime(
-          year,
-          month,
-          day - 7 - 1,
-          businessDayStartHour,
-          0,
-          0,
-        );
-      } else {
-        weeklyStartLocal = DateTime(
-          year,
-          month,
-          day - 7,
-          businessDayStartHour,
-          0,
-          0,
-        );
-      }
-      final weeklyStart = weeklyStartLocal.toUtc();
+      // Weekly: the current business day plus the previous six (7 days total).
+      final weeklyStart = dailyStart.subtract(const Duration(days: 6));
 
       final weeklyResponse = await _fetchAllPaged(
         () => _client
@@ -3604,15 +3538,18 @@ class SupabaseService {
             .select('payment_method, total_amount, created_at, outlet_id')
             .eq('outlet_id', outletId)
             .gte('created_at', weeklyStart.toIso8601String())
-            .lte('created_at', dailyEnd.toIso8601String())
+            .lt('created_at', dailyEnd.toIso8601String())
             .order('id'),
       );
 
-      // Calculate monthly (kalender bulan berjalan, mulai tanggal 1 jam 00:00 waktu lokal)
-      // FIX: sebelumnya "last 30 business days" (rolling) sehingga tidak sama
-      // dengan dashboard web yang memakai awal bulan kalender.
-      final monthlyStartLocal = DateTime(year, month, 1, 0, 0, 0);
-      final monthlyStart = monthlyStartLocal.toUtc();
+      // Monthly: month-to-date, starting from the 1st at the business-day
+      // opening hour so the window matches the web dashboard's month window.
+      final monthlyStart = DateTime.utc(
+        year,
+        month,
+        1,
+        businessDayStartHour,
+      ).subtract(const Duration(hours: 7));
 
       final monthlyResponse = await _fetchAllPaged(
         () => _client
@@ -3620,7 +3557,7 @@ class SupabaseService {
             .select('payment_method, total_amount, created_at, outlet_id')
             .eq('outlet_id', outletId)
             .gte('created_at', monthlyStart.toIso8601String())
-            .lte('created_at', dailyEnd.toIso8601String())
+            .lt('created_at', dailyEnd.toIso8601String())
             .order('id'),
       );
 
@@ -3634,8 +3571,9 @@ class SupabaseService {
         dailyCount++;
         if (method == 'CASH') {
           dailyCash += amount;
-        } else if (method == 'QRIS')
+        } else if (method == 'QRIS') {
           dailyQris += amount;
+        }
       }
 
       // Process weekly data
@@ -3648,13 +3586,17 @@ class SupabaseService {
         weeklyCount++;
         if (method == 'CASH') {
           weeklyCash += amount;
-        } else if (method == 'QRIS')
+        } else if (method == 'QRIS') {
           weeklyQris += amount;
+        }
       }
 
-      // Process monthly data
+      // Process monthly data. Working days = distinct business dates with at
+      // least one sale, matching the web "Performa" report (which counts the
+      // days a gerobak actually sold, not calendar days).
       double monthlyTotal = 0, monthlyCash = 0, monthlyQris = 0;
       int monthlyCount = 0;
+      final monthlyWorkingDays = <String>{};
       for (final sale in monthlyResponse) {
         final amount = (sale['total_amount'] as num?)?.toDouble() ?? 0;
         final method = (sale['payment_method'] as String?)?.toUpperCase() ?? '';
@@ -3662,9 +3604,36 @@ class SupabaseService {
         monthlyCount++;
         if (method == 'CASH') {
           monthlyCash += amount;
-        } else if (method == 'QRIS')
+        } else if (method == 'QRIS') {
           monthlyQris += amount;
+        }
+
+        final createdAt = _parseUtcTimestamp(sale['created_at']);
+        if (createdAt != null) {
+          // Shift the UTC instant into WIB wall time, then back off the start
+          // hour so the date part is the business date.
+          final wib = createdAt.add(
+            Duration(hours: 7 - businessDayStartHour),
+          );
+          monthlyWorkingDays.add(
+            '${wib.year}-${wib.month.toString().padLeft(2, '0')}-'
+            '${wib.day.toString().padLeft(2, '0')}',
+          );
+        }
       }
+
+      final workingDays = monthlyWorkingDays.length;
+      final avgPerDay = workingDays > 0 ? monthlyTotal / workingDays : 0.0;
+      final projection = (avgPerDay * 26).round();
+      final grade = workingDays == 0
+          ? 'C'
+          : projection > 12000000
+          ? 'VIBE'
+          : projection >= 10000000
+          ? 'A'
+          : projection >= 7000000
+          ? 'B'
+          : 'C';
 
       return {
         'daily': {
@@ -3684,14 +3653,43 @@ class SupabaseService {
           'count': monthlyCount,
           'cash': monthlyCash,
           'qris': monthlyQris,
+          'workingDays': workingDays,
+          'projection': projection,
+          'grade': grade,
         },
       };
     } catch (e) {
-      return {
-        'daily': {'amount': 0.0, 'count': 0},
-        'weekly': {'amount': 0.0, 'count': 0},
-        'monthly': {'amount': 0.0, 'count': 0},
-      };
+      return _emptyRevenuePayload();
+    }
+  }
+
+  static Map<String, dynamic> _emptyRevenuePayload() => {
+    'daily': {'amount': 0.0, 'count': 0, 'cash': 0.0, 'qris': 0.0},
+    'weekly': {'amount': 0.0, 'count': 0, 'cash': 0.0, 'qris': 0.0},
+    'monthly': {
+      'amount': 0.0,
+      'count': 0,
+      'cash': 0.0,
+      'qris': 0.0,
+      'workingDays': 0,
+      'projection': 0,
+      'grade': 'C',
+    },
+  };
+
+  /// Parse a Supabase timestamp as UTC. Values returned without an offset
+  /// (naive columns) are treated as UTC instead of device-local time.
+  static DateTime? _parseUtcTimestamp(dynamic raw) {
+    if (raw == null) return null;
+    final text = raw.toString().trim();
+    if (text.isEmpty) return null;
+    try {
+      final hasZone =
+          text.endsWith('Z') ||
+          RegExp(r'[+-]\d{2}:?\d{2}$').hasMatch(text);
+      return DateTime.parse(hasZone ? text : '${text}Z').toUtc();
+    } catch (_) {
+      return null;
     }
   }
 
@@ -4468,34 +4466,45 @@ class SupabaseService {
     }
 
     try {
-      final yesterday = DateTime.now().subtract(const Duration(days: 1));
-      final startOfYesterday = DateTime(
-        yesterday.year,
-        yesterday.month,
-        yesterday.day,
-      );
-      final endOfYesterday = DateTime(
-        yesterday.year,
-        yesterday.month,
-        yesterday.day,
-        23,
-        59,
-        59,
+      // Yesterday = the business day before the one currently running.
+      // `sales.created_at` is naive UTC, so build the window in UTC
+      // (04:00 WIB == 21:00 UTC the day before) instead of converting local
+      // midnight boundaries — the previous RPC/window did not match the
+      // business day used by "Penjualan Hari Ini".
+      final now = DateTime.now();
+      final todayBase = now.hour < 4
+          ? DateTime(
+              now.year,
+              now.month,
+              now.day,
+            ).subtract(const Duration(days: 1))
+          : DateTime(now.year, now.month, now.day);
+      final yesterdayBase = todayBase.subtract(const Duration(days: 1));
+
+      final start = DateTime.utc(
+        yesterdayBase.year,
+        yesterdayBase.month,
+        yesterdayBase.day,
+        4,
+      ).subtract(const Duration(hours: 7));
+      final end = start.add(const Duration(days: 1));
+
+      final rows = await _fetchAllPaged(
+        () => _client
+            .from('sales')
+            .select('payment_method, total_amount, created_at')
+            .eq('outlet_id', outletId)
+            .gte('created_at', start.toIso8601String())
+            .lt('created_at', end.toIso8601String())
+            .order('id'),
       );
 
-      final response = await _client.rpc(
-        'get_revenue_data',
-        params: {
-          'p_outlet_id': outletId,
-          'p_start_date': startOfYesterday.toIso8601String(),
-          'p_end_date': endOfYesterday.toIso8601String(),
-        },
-      );
+      var amount = 0.0;
+      for (final row in rows) {
+        amount += (row['total_amount'] as num?)?.toDouble() ?? 0;
+      }
 
-      return {
-        'amount': (response?['daily']?['amount'] as num?)?.toDouble() ?? 0.0,
-        'count': (response?['daily']?['count'] as num?)?.toInt() ?? 0,
-      };
+      return {'amount': amount, 'count': rows.length};
     } catch (e) {
       return {'amount': 0.0, 'count': 0};
     }
@@ -4999,6 +5008,55 @@ class SupabaseService {
       print('Error fetching allocation requests: $e');
       return [];
     }
+  }
+
+  /// Outlets that loaded stock within the given window: either a barista
+  /// submitted an allocation request (Tambah Stok scan) or stock was actually
+  /// allocated to the outlet. Used for the "Outlet Aktif" KPI, which counts
+  /// outlets that loaded stock, not outlets that made sales.
+  Future<Set<String>> getOutletsWithStockLoading({
+    required DateTime startUtc,
+    required DateTime endUtc,
+  }) async {
+    if (!_isInitialized) return <String>{};
+
+    final ids = <String>{};
+    try {
+      final allocations = await _fetchAllPaged(
+        () => _client
+            .from('showcase_allocations')
+            .select('outlet_id, created_at')
+            .gte('created_at', startUtc.toIso8601String())
+            .lt('created_at', endUtc.toIso8601String())
+            .order('id'),
+      );
+      for (final row in allocations) {
+        final id = row['outlet_id'] as String?;
+        if (id != null && id.isNotEmpty) ids.add(id);
+      }
+    } catch (e) {
+      print('Error fetching outlets with allocations: $e');
+    }
+
+    try {
+      final requests = await _fetchAllPaged(
+        () => _client
+            .from('showcase_allocation_requests')
+            .select('outlet_id, created_at, status')
+            .gte('created_at', startUtc.toIso8601String())
+            .lt('created_at', endUtc.toIso8601String())
+            .neq('status', 'cancelled')
+            .order('id'),
+      );
+      for (final row in requests) {
+        final id = row['outlet_id'] as String?;
+        if (id != null && id.isNotEmpty) ids.add(id);
+      }
+    } catch (e) {
+      print('Error fetching outlets with allocation requests: $e');
+    }
+
+    return ids;
   }
 
   Future<Map<String, dynamic>> approveAllocationRequest(

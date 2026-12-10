@@ -677,6 +677,10 @@ class _ShowcaseAllocationScreenState extends State<ShowcaseAllocationScreen> {
   Widget _buildRequestCard(Map<String, dynamic> request) {
     final items =
         (request['showcase_allocation_request_items'] as List<dynamic>?) ?? [];
+    final totalQty = items.fold<int>(0, (sum, raw) {
+      final qty = (raw as Map<String, dynamic>)['quantity'] as num?;
+      return sum + (qty?.toInt() ?? 0);
+    });
     final outletName =
         (request['outlets'] as Map<String, dynamic>?)?['name'] as String? ??
         'Outlet';
@@ -746,6 +750,27 @@ class _ShowcaseAllocationScreenState extends State<ShowcaseAllocationScreen> {
               ),
             );
           }),
+          const SizedBox(height: 6),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'Jumlah total produk',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: AppColors.textSecondary,
+                ),
+              ),
+              Text(
+                '$totalQty pcs',
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.primary,
+                ),
+              ),
+            ],
+          ),
           if (request['note'] != null &&
               (request['note'] as String).isNotEmpty) ...[
             const SizedBox(height: 6),

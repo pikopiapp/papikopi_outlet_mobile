@@ -1398,22 +1398,20 @@ class _StockScreenState extends State<StockScreen>
           0,
           (sum, item) => sum + (item['quantity'] as int? ?? 0),
         );
-        final totalProducts = stocks.length;
         final totalSold = stocks.fold<int>(
           0,
           (sum, item) => sum + (item['sold'] as int? ?? 0),
         );
-        final lowStockCount = stocks
-            .where(
-              (item) =>
-                  (item['quantity'] as int? ?? 0) < 5 &&
-                  (item['quantity'] as int? ?? 0) > 0,
-            )
-            .length;
+        // Owner revision: replace the SKU count with the remaining product
+        // stock (same number as the "Sisa" column) and drop the Low Stock card.
+        final totalRemaining = stocks.fold<int>(
+          0,
+          (sum, item) => sum + (item['unsold'] as int? ?? 0),
+        );
 
         return Column(
           children: [
-            // Statistics Header - 4 Cards Full Width
+            // Statistics Header - 3 Cards Full Width
             Container(
               padding: const EdgeInsets.all(12),
               color: AppColors.background,
@@ -1439,19 +1437,10 @@ class _StockScreenState extends State<StockScreen>
                   const SizedBox(width: 8),
                   Expanded(
                     child: _buildStatCard(
-                      label: 'Produk',
-                      value: '$totalProducts',
+                      label: 'Sisa',
+                      value: '$totalRemaining',
                       icon: Icons.coffee,
                       color: AppColors.accent,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: _buildStatCard(
-                      label: 'Low Stock',
-                      value: '$lowStockCount',
-                      icon: Icons.warning_outlined,
-                      color: Colors.orange,
                     ),
                   ),
                 ],
