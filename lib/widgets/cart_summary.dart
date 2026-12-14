@@ -173,10 +173,11 @@ class CartSummary extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 12),
-                  // Buttons
+                  // 🆕 BUG-01: no fixed height — the theme's 16px vertical
+                  // padding left only 12px for the label inside a 44px button
+                  // and clipped it. Let the button hug its content instead.
                   SizedBox(
                     width: double.infinity,
-                    height: 44,
                     child: ElevatedButton.icon(
                       onPressed: cartProvider.items.isEmpty
                           ? null
@@ -191,6 +192,10 @@ class CartSummary extends StatelessWidget {
                       style: ElevatedButton.styleFrom(
                         backgroundColor: AppColors.primary,
                         disabledBackgroundColor: AppColors.altSurface,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 12,
+                        ),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(8),
                         ),
