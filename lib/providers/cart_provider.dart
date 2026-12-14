@@ -57,4 +57,12 @@ class CartProvider extends ChangeNotifier {
       return null;
     }
   }
+
+  /// How many more units of [product] may be added on top of what is already
+  /// in the cart, based on the stock shown for the outlet. Never negative.
+  int addableQuantity(Product product) {
+    final inCart = getItem(product.id)?.quantity ?? 0;
+    final remaining = product.tersedia - inCart;
+    return remaining > 0 ? remaining : 0;
+  }
 }

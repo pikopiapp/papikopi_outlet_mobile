@@ -400,15 +400,17 @@ class _POSScreenState extends State<POSScreen> with TickerProviderStateMixin {
         return;
       }
 
-      // Check stock, counting units already scanned into the cart
+      // Check stock, counting units already scanned into the cart.
+      // Uses the derived "tersedia" figure (allocation minus sold/returned/
+      // transfers), not the raw allocation, so a scan cannot exceed real stock.
       final inCart = cartProvider.getItem(product.id)?.quantity ?? 0;
-      if (product.stock - inCart <= 0) {
+      if (cartProvider.addableQuantity(product) <= 0) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
                 inCart > 0
-                    ? '❌ ${product.name} hanya tersisa ${product.stock}'
+                    ? '❌ ${product.name} hanya tersisa ${product.tersedia}'
                     : '❌ ${product.name} habis',
               ),
               backgroundColor: Colors.red,
@@ -969,7 +971,18 @@ class _POSScreenState extends State<POSScreen> with TickerProviderStateMixin {
               onTap: isOutOfStock
                   ? null
                   : () {
-                      context.read<CartProvider>().addItem(productItem);
+                      final cart = context.read<CartProvider>();
+                      if (cart.addableQuantity(productItem) <= 0) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              'Sisa stok ${productItem.name} sudah masuk keranjang (${productItem.tersedia} pcs)',
+                            ),
+                          ),
+                        );
+                        return;
+                      }
+                      cart.addItem(productItem);
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
                           content: Text('${productItem.name} ditambahkan'),

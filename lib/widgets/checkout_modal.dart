@@ -7,6 +7,7 @@ import '../providers/product_provider.dart';
 import '../services/supabase_service.dart';
 import '../theme/thema.dart';
 import '../utils/number_formatter.dart';
+import '../utils/stock_guard.dart';
 
 class CheckoutModal extends StatefulWidget {
   final TabController? tabController;
@@ -218,6 +219,66 @@ class _CheckoutModalState extends State<CheckoutModal> {
       // Capture outletId early to avoid using BuildContext after awaits
       final outletId = authProvider.currentUser!.outletId;
       final checkoutTimestamp = supabaseService.resolveCheckoutTimestamp();
+
+      // Re-check stock live before writing. The grid only knows the snapshot
+      // from the last product refresh, so a cart can still hold more units
+      // than the outlet has left; block here instead of booking an oversell.
+      var startHour = 4;
+      try {
+        startHour = await supabaseService.getBusinessDayStartHour(
+          outletId: outletId,
+        );
+      } catch (_) {}
+      final businessDate = supabaseService.resolveBusinessDayDate(
+        DateTime.now(),
+        businessDayStartHour: startHour,
+      );
+      final remaining = await supabaseService.getRemainingStockByProduct(
+        outletId: outletId,
+        businessDate: businessDate,
+      );
+      if (remaining != null) {
+        final requested = <String, int>{};
+        final names = <String, String>{};
+        for (final cartItem in cartProvider.items) {
+          requested[cartItem.product.id] =
+              (requested[cartItem.product.id] ?? 0) + cartItem.quantity;
+          names[cartItem.product.id] = cartItem.product.name;
+        }
+        final overages = findStockOverages(
+          requestedByProduct: requested,
+          remainingByProduct: remaining,
+        );
+        if (overages.isNotEmpty) {
+          final lines = overages
+              .map((o) {
+                final name = names[o.productId] ?? 'Produk';
+                final left = o.allowed > 0 ? o.allowed : 0;
+                return '• $name: diminta ${o.requested}, sisa $left';
+              })
+              .join('\n');
+          if (mounted) {
+            setState(() => _isProcessing = false);
+            await showDialog<void>(
+              context: context,
+              builder: (dialogContext) => AlertDialog(
+                title: const Text('Stok Tidak Cukup'),
+                content: Text(
+                  'Jumlah pesanan melebihi stok hari ini:\n\n$lines\n\n'
+                  'Kurangi jumlah di keranjang dulu.',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext),
+                    child: const Text('OK'),
+                  ),
+                ],
+              ),
+            );
+          }
+          return;
+        }
+      }
 
       // Create sale in POS system
       if (_selectedPaymentMethod == 'GRATIS') {}

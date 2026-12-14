@@ -6,6 +6,7 @@ import '../../providers/product_provider.dart';
 import '../../services/supabase_service.dart';
 import '../../theme/thema.dart';
 import '../../utils/number_formatter.dart';
+import '../../utils/stock_guard.dart';
 import '../../utils/timezone_formatter.dart';
 import '../../models/sale.dart';
 import '../../widgets/screen_skeleton.dart';
@@ -677,6 +678,15 @@ class _TransactionEditDialogState extends State<_TransactionEditDialog> {
   bool _gratisLimitReached = false;
   String _gratisLimitMessage = '';
 
+  // 🛡️ BUG-02: stock guard. Remaining stock for the sale's business day,
+  // derived the same way as the POS grid. Null = not loaded yet or the query
+  // failed; the guard fails open so a transient query error never blocks an edit.
+  final SupabaseService _stockService = SupabaseService();
+  Map<String, int>? _remainingStock;
+  int _businessDayStartHour = 4;
+  Map<String, int> _saleQtyByProduct = const {};
+  bool _isSaving = false;
+
   @override
   void initState() {
     super.initState();
@@ -707,6 +717,108 @@ class _TransactionEditDialogState extends State<_TransactionEditDialog> {
         _itemIdsByProduct[key] = [];
       }
       _itemIdsByProduct[key]!.add(item.id);
+    }
+
+    // 🛡️ Quantities already stored in this sale, keyed by product id. They are
+    // already counted as sold for the day, so the guard credits them back.
+    _saleQtyByProduct = quantitiesInSale(
+      widget.transaction.items.map(
+        (item) => (productId: item.productId, qty: item.quantity),
+      ),
+    );
+    _loadRemainingStock();
+  }
+
+  /// Fetch the day's remaining stock for this outlet. Fail-open: on any error
+  /// [_remainingStock] stays null and the guard simply does not block.
+  Future<void> _loadRemainingStock() async {
+    try {
+      final startHour = await _stockService.getBusinessDayStartHour(
+        outletId: widget.transaction.outletId,
+      );
+      final businessDate = _stockService.resolveBusinessDayDate(
+        DateTime.now(),
+        businessDayStartHour: startHour,
+      );
+      final remaining = await _stockService.getRemainingStockByProduct(
+        outletId: widget.transaction.outletId,
+        businessDate: businessDate,
+      );
+      if (!mounted) return;
+      setState(() {
+        _businessDayStartHour = startHour;
+        _remainingStock = remaining;
+      });
+    } catch (e) {
+      debugPrint('Failed to load remaining stock: $e');
+    }
+  }
+
+  /// Guard is active only once the remaining-stock query succeeded.
+  bool get _stockGuardEnabled => _remainingStock != null;
+
+  /// Total units of [productId] the sale may contain after editing: what is
+  /// left on the day plus what this sale already holds.
+  int _allowedTotalFor(String productId) {
+    return (_remainingStock?[productId] ?? 0) +
+        (_saleQtyByProduct[productId] ?? 0);
+  }
+
+  /// Resolve the product id currently selected for an aggregated row. Falls
+  /// back to the original item's id, then null (guard skipped for that row).
+  String? _resolvedProductIdFor(String originalProductName) {
+    final currentName =
+        _itemProductNamesByProduct[originalProductName] ?? originalProductName;
+    try {
+      return context
+          .read<ProductProvider>()
+          .products
+          .firstWhere((p) => p.name == currentName)
+          .id;
+    } catch (_) {
+      // fall through to the original item
+    }
+    final itemIds = _itemIdsByProduct[originalProductName] ?? const [];
+    for (final item in widget.transaction.items) {
+      if (itemIds.contains(item.id)) return item.productId;
+    }
+    return null;
+  }
+
+  /// Quantities the dialog would save, keyed by product id.
+  Map<String, int> _requestedByProductId() {
+    final requested = <String, int>{};
+    _itemQuantitiesByProduct.forEach((originalProductName, quantity) {
+      final productId = _resolvedProductIdFor(originalProductName);
+      if (productId == null) return;
+      requested[productId] = (requested[productId] ?? 0) + quantity;
+    });
+    for (final newItem in _newItems) {
+      requested[newItem.productId] =
+          (requested[newItem.productId] ?? 0) + newItem.quantity;
+    }
+    return requested;
+  }
+
+  /// True when one more unit of [productId] would exceed the day's stock.
+  /// Fail-open when the guard is disabled or the product cannot be resolved.
+  bool _wouldExceedStock(String? productId) {
+    if (!_stockGuardEnabled || productId == null) return false;
+    final requested = _requestedByProductId()[productId] ?? 0;
+    return requested >= _allowedTotalFor(productId);
+  }
+
+  String _productNameForId(String productId, ProductProvider provider) {
+    try {
+      return provider.products.firstWhere((p) => p.id == productId).name;
+    } catch (_) {
+      for (final item in widget.transaction.items) {
+        if (item.productId == productId) return item.productName;
+      }
+      for (final item in _newItems) {
+        if (item.productId == productId) return item.productName;
+      }
+      return productId;
     }
   }
 
@@ -802,13 +914,38 @@ class _TransactionEditDialogState extends State<_TransactionEditDialog> {
   // 🆕 Add new product to transaction
   void _showAddProductDialog() {
     final productProvider = context.read<ProductProvider>();
+    final requestedInDialog = _requestedByProductId();
+    // 🛡️ BUG-02: only offer products that still have stock available.
+    final availableProducts = productProvider.products.where((product) {
+      if (!_stockGuardEnabled) return true;
+      return _allowedTotalFor(product.id) - (requestedInDialog[product.id] ?? 0) >
+          0;
+    }).toList();
+
+    if (availableProducts.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Tidak ada product dengan sisa stok')),
+      );
+      return;
+    }
+
     String? selectedProductId;
     int quantity = 1;
+
+    int capFor(String? productId) {
+      if (!_stockGuardEnabled || productId == null) return 999999;
+      final cap =
+          _allowedTotalFor(productId) - (requestedInDialog[productId] ?? 0);
+      return cap > 0 ? cap : 0;
+    }
 
     showDialog(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setState) {
+          final cap = selectedProductId == null
+              ? 999999
+              : capFor(selectedProductId);
           return AlertDialog(
             title: const Text('Tambah Product'),
             content: SingleChildScrollView(
@@ -832,15 +969,23 @@ class _TransactionEditDialogState extends State<_TransactionEditDialog> {
                       underline: const SizedBox(),
                       padding: const EdgeInsets.symmetric(horizontal: 8),
                       hint: const Text('Pilih product...'),
-                      items: productProvider.products.map((product) {
+                      items: availableProducts.map((product) {
                         return DropdownMenuItem(
                           value: product.id,
-                          child: Text(product.name),
+                          child: Text(
+                            _stockGuardEnabled
+                                ? '${product.name} (sisa ${capFor(product.id)})'
+                                : product.name,
+                          ),
                         );
                       }).toList(),
                       onChanged: (value) {
                         setState(() {
                           selectedProductId = value;
+                          final newCap = capFor(value);
+                          if (quantity > newCap) {
+                            quantity = newCap > 0 ? newCap : 1;
+                          }
                         });
                       },
                     ),
@@ -876,8 +1021,12 @@ class _TransactionEditDialogState extends State<_TransactionEditDialog> {
                                   ),
                             onChanged: (value) {
                               if (value.isNotEmpty) {
+                                final parsed = int.tryParse(value) ?? 1;
                                 setState(
-                                  () => quantity = int.tryParse(value) ?? 1,
+                                  () => quantity = parsed.clamp(
+                                    1,
+                                    cap > 0 ? cap : 1,
+                                  ),
                                 );
                               }
                             },
@@ -886,11 +1035,23 @@ class _TransactionEditDialogState extends State<_TransactionEditDialog> {
                         IconButton(
                           icon: const Icon(Icons.add),
                           iconSize: 18,
-                          onPressed: () => setState(() => quantity++),
+                          onPressed: quantity < cap
+                              ? () => setState(() => quantity++)
+                              : null,
                         ),
                       ],
                     ),
                   ),
+                  if (_stockGuardEnabled && selectedProductId != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      'Sisa stok: $cap pcs',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -902,7 +1063,7 @@ class _TransactionEditDialogState extends State<_TransactionEditDialog> {
               ElevatedButton(
                 onPressed: selectedProductId != null
                     ? () {
-                        final product = productProvider.products.firstWhere(
+                        final product = availableProducts.firstWhere(
                           (p) => p.id == selectedProductId,
                         );
                         this.setState(() {
@@ -1220,13 +1381,26 @@ class _TransactionEditDialogState extends State<_TransactionEditDialog> {
                                       icon: const Icon(Icons.add),
                                       iconSize: 18,
                                       onPressed: () {
+                                        // 🛡️ BUG-02: never exceed the day's stock.
+                                        if (_wouldExceedStock(
+                                          _resolvedProductIdFor(
+                                            originalProductName,
+                                          ),
+                                        )) {
+                                          ScaffoldMessenger.of(context)
+                                              .showSnackBar(
+                                                SnackBar(
+                                                  content: Text(
+                                                    'Sisa stok ${_itemProductNamesByProduct[originalProductName] ?? item.productName} sudah dipakai di pesanan ini',
+                                                  ),
+                                                ),
+                                              );
+                                          return;
+                                        }
                                         setState(
                                           () =>
-                                              _itemQuantitiesByProduct[item
-                                                      .productName] =
-                                                  _itemQuantitiesByProduct[item
-                                                      .productName]! +
-                                                  1,
+                                              _itemQuantitiesByProduct[originalProductName] =
+                                                  quantity + 1,
                                         );
                                       },
                                     ),
@@ -1346,6 +1520,18 @@ class _TransactionEditDialogState extends State<_TransactionEditDialog> {
                                     icon: const Icon(Icons.add),
                                     iconSize: 18,
                                     onPressed: () {
+                                      // 🛡️ BUG-02: never exceed the day's stock.
+                                      if (_wouldExceedStock(newItem.productId)) {
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                              SnackBar(
+                                                content: Text(
+                                                  'Sisa stok ${newItem.productName} sudah dipakai di pesanan ini',
+                                                ),
+                                              ),
+                                            );
+                                        return;
+                                      }
                                       setState(() {
                                         _newItems[index] = (
                                           productId: newItem.productId,
@@ -1402,6 +1588,9 @@ class _TransactionEditDialogState extends State<_TransactionEditDialog> {
               Expanded(
                 child: ElevatedButton(
                   onPressed: () async {
+                    if (_isSaving) return;
+                    _isSaving = true;
+
                     final scaffoldMessenger = ScaffoldMessenger.of(context);
                     final productProvider = context.read<ProductProvider>();
 
@@ -1418,6 +1607,7 @@ class _TransactionEditDialogState extends State<_TransactionEditDialog> {
                             backgroundColor: Colors.red,
                           ),
                         );
+                        _isSaving = false;
                         return; // Don't save
                       }
                     }
@@ -1491,6 +1681,73 @@ class _TransactionEditDialogState extends State<_TransactionEditDialog> {
                           createdAt: DateTime.now(),
                         ),
                       );
+                    }
+
+                    // 🛡️ BUG-02: re-check against fresh stock before writing.
+                    // Fail-open: a failed query (null) skips the check.
+                    Map<String, int>? freshRemaining;
+                    try {
+                      final businessDate = _stockService.resolveBusinessDayDate(
+                        DateTime.now(),
+                        businessDayStartHour: _businessDayStartHour,
+                      );
+                      freshRemaining = await _stockService
+                          .getRemainingStockByProduct(
+                            outletId: widget.transaction.outletId,
+                            businessDate: businessDate,
+                          );
+                    } catch (e) {
+                      debugPrint('Failed to refresh stock before save: $e');
+                    }
+
+                    if (!context.mounted) return;
+
+                    if (freshRemaining != null) {
+                      _remainingStock = freshRemaining;
+                      final overages = findStockOverages(
+                        requestedByProduct: _requestedByProductId(),
+                        remainingByProduct: freshRemaining,
+                        currentInSale: _saleQtyByProduct,
+                      );
+                      if (overages.isNotEmpty) {
+                        await showDialog<void>(
+                          context: context,
+                          builder: (dialogContext) => AlertDialog(
+                            title: const Text('Stok Tidak Cukup'),
+                            content: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Pesanan tidak bisa disimpan karena melebihi sisa stok:',
+                                ),
+                                const SizedBox(height: 8),
+                                ...overages.map((overage) {
+                                  final name = _productNameForId(
+                                    overage.productId,
+                                    productProvider,
+                                  );
+                                  return Padding(
+                                    padding: const EdgeInsets.only(bottom: 4),
+                                    child: Text(
+                                      '• $name: diminta ${overage.requested}, sisa ${overage.allowed}',
+                                      style: const TextStyle(fontSize: 13),
+                                    ),
+                                  );
+                                }),
+                              ],
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(dialogContext),
+                                child: const Text('Tutup'),
+                              ),
+                            ],
+                          ),
+                        );
+                        _isSaving = false;
+                        return;
+                      }
                     }
 
                     // Calculate new totals

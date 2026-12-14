@@ -94,6 +94,23 @@ class CartSummary extends StatelessWidget {
                             cartProvider.removeItem(item.product.id);
                           },
                           onQuantityChanged: (quantity) {
+                            final cap = item.product.tersedia;
+                            if (quantity > cap) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Sisa stok ${item.product.name}: '
+                                    '${cap > 0 ? cap : 0} pcs',
+                                  ),
+                                ),
+                              );
+                              if (cap <= 0) return;
+                              cartProvider.updateQuantity(
+                                item.product.id,
+                                cap,
+                              );
+                              return;
+                            }
                             cartProvider.updateQuantity(
                               item.product.id,
                               quantity,

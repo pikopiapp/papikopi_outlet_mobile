@@ -8,6 +8,7 @@ import '../models/outlet.dart';
 import '../models/sale.dart';
 import '../models/stock.dart';
 import '../utils/bonus_calculator.dart';
+import '../utils/stock_guard.dart';
 import 'package:image_picker/image_picker.dart';
 
 /// Thrown when the signed-in auth account has no matching `public.users` row.
@@ -1330,6 +1331,48 @@ class SupabaseService {
       return stockMap;
     } catch (e) {
       return {};
+    }
+  }
+
+  /// Fresh remaining stock per product id for one business day, computed with
+  /// the same formula the POS uses for "Tersedia":
+  /// allocated - sold - returned - sent + received.
+  ///
+  /// Returns null when any underlying query fails. Callers treat null as
+  /// "unknown" and must not block the transaction on it, so a database hiccup
+  /// cannot freeze the outlet; a real oversell is still caught because the
+  /// maps are fetched live at the moment of saving.
+  Future<Map<String, int>?> getRemainingStockByProduct({
+    required String outletId,
+    required DateTime businessDate,
+  }) async {
+    if (!_isInitialized) {
+      return null;
+    }
+    try {
+      final results = await Future.wait<Object>([
+        getProductStock(outletId, selectedDate: businessDate),
+        getSoldQuantityToday(
+          outletId: outletId,
+          selectedDate: businessDate,
+        ),
+        getReturnedQuantityToday(
+          outletId: outletId,
+          selectedDate: businessDate,
+        ),
+        getProductTransferStats(
+          outletId: outletId,
+          selectedDate: businessDate,
+        ),
+      ]);
+      return remainingStockByProduct(
+        allocated: results[0] as Map<String, int>,
+        sold: results[1] as Map<String, int>,
+        returned: results[2] as Map<String, int>,
+        transfers: results[3] as Map<String, Map<String, int>>,
+      );
+    } catch (e) {
+      return null;
     }
   }
 
