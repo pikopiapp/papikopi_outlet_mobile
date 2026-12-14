@@ -6,6 +6,7 @@ import '../../providers/product_provider.dart';
 import '../../services/supabase_service.dart';
 import '../../theme/thema.dart';
 import '../../utils/number_formatter.dart';
+import '../../utils/sale_edit.dart';
 import '../../utils/stock_guard.dart';
 import '../../utils/timezone_formatter.dart';
 import '../../models/sale.dart';
@@ -203,11 +204,14 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen>
       context: context,
       builder: (context) => _TransactionEditDialog(
         transaction: transaction,
-        onSave: (editedTransaction) async {
+        onSave: (editedTransaction, deletedItemIds) async {
           final navigator = Navigator.of(context);
 
           // Update transaction in database
-          await _updateTransaction(editedTransaction);
+          await _updateTransaction(
+            editedTransaction,
+            deletedItemIds: deletedItemIds,
+          );
 
           // Close dialog only after update is done
           if (!mounted) return;
@@ -219,7 +223,10 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen>
     );
   }
 
-  Future<void> _updateTransaction(Sale transaction) async {
+  Future<void> _updateTransaction(
+    Sale transaction, {
+    List<String> deletedItemIds = const [],
+  }) async {
     try {
       // Update sales table with new payment method and edit tracking
       final updatedData = {
@@ -274,6 +281,14 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen>
             // intentionally left empty - best-effort item update
           }
         }
+      }
+
+      // 🆕 BUG-03: remove sale_item rows the barista deleted in the dialog.
+      if (deletedItemIds.isNotEmpty) {
+        await _supabase.client
+            .from('sale_items')
+            .delete()
+            .inFilter('id', deletedItemIds);
       }
 
       // Add delay to ensure all updates are committed to database
@@ -639,7 +654,7 @@ class TransactionCard extends StatelessWidget {
 // 🔧 NEW: Edit dialog for transaction
 class _TransactionEditDialog extends StatefulWidget {
   final Sale transaction;
-  final Function(Sale) onSave;
+  final Function(Sale, List<String>) onSave;
 
   const _TransactionEditDialog({
     required this.transaction,
@@ -686,6 +701,11 @@ class _TransactionEditDialogState extends State<_TransactionEditDialog> {
   int _businessDayStartHour = 4;
   Map<String, int> _saleQtyByProduct = const {};
   bool _isSaving = false;
+
+  // 🆕 Rows the barista removed in this dialog, keyed by the product name the
+  // row had when the dialog opened. They are skipped on save and their stored
+  // sale_item ids are deleted afterwards.
+  final Set<String> _deletedProductKeys = {};
 
   @override
   void initState() {
@@ -789,6 +809,7 @@ class _TransactionEditDialogState extends State<_TransactionEditDialog> {
   Map<String, int> _requestedByProductId() {
     final requested = <String, int>{};
     _itemQuantitiesByProduct.forEach((originalProductName, quantity) {
+      if (_deletedProductKeys.contains(originalProductName)) return;
       final productId = _resolvedProductIdFor(originalProductName);
       if (productId == null) return;
       requested[productId] = (requested[productId] ?? 0) + quantity;
@@ -822,18 +843,80 @@ class _TransactionEditDialogState extends State<_TransactionEditDialog> {
     }
   }
 
+  /// 🆕 BUG-03: remove one aggregated row after confirmation.
+  Future<void> _confirmRemoveProduct(String originalProductName) async {
+    if (aggregatedItems.length + _newItems.length <= 1) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Pesanan harus punya minimal satu item. Hapus transaksi lewat tombol hapus di daftar transaksi.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    final productName =
+        _itemProductNamesByProduct[originalProductName] ??
+        originalProductName;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Hapus Item'),
+        content: Text('Hapus $productName dari pesanan ini?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Batal'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            style: TextButton.styleFrom(foregroundColor: Colors.red),
+            child: const Text('Hapus'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _deletedProductKeys.add(originalProductName));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('$productName dihapus dari pesanan')),
+    );
+  }
+
   // 🔧 NEW: Aggregate items by product name
-  List<({String productName, int quantity, double unitPrice})>
+  List<
+    ({
+      String originalProductName,
+      String productName,
+      int quantity,
+      double unitPrice,
+    })
+  >
   get aggregatedItems {
-    // Return aggregated items with updated prices based on current product selection
-    final result = <({String productName, int quantity, double unitPrice})>[];
+    // Return aggregated items with updated prices based on current product
+    // selection. Rows removed by the barista are hidden from the dialog.
+    final result =
+        <
+          ({
+            String originalProductName,
+            String productName,
+            int quantity,
+            double unitPrice,
+          })
+        >[];
     _itemProductNamesByProduct.forEach((
       originalProductName,
       currentProductName,
     ) {
+      if (_deletedProductKeys.contains(originalProductName)) return;
       final quantity = _itemQuantitiesByProduct[originalProductName] ?? 1;
       final unitPrice = _itemUnitPriceByProduct[originalProductName] ?? 0.0;
       result.add((
+        originalProductName: originalProductName,
         productName:
             currentProductName, // Use current product name (may have changed)
         quantity: quantity,
@@ -1236,12 +1319,8 @@ class _TransactionEditDialogState extends State<_TransactionEditDialog> {
                   ),
                 )
               else
-                ...aggregatedItems.asMap().entries.map((entry) {
-                  final index = entry.key;
-                  final item = entry.value;
-                  // For render, use the original product name as key to lookup quantities
-                  final originalProductName = _itemProductNamesByProduct.keys
-                      .elementAt(index);
+                ...aggregatedItems.map((item) {
+                  final originalProductName = item.originalProductName;
                   final quantity =
                       _itemQuantitiesByProduct[originalProductName] ??
                       item.quantity;
@@ -1257,9 +1336,12 @@ class _TransactionEditDialogState extends State<_TransactionEditDialog> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          // 🔧 Product dropdown
-                          Consumer<ProductProvider>(
-                            builder: (context, productProvider, _) {
+                          // 🔧 Product dropdown + delete action (BUG-03)
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Consumer<ProductProvider>(
+                                  builder: (context, productProvider, _) {
                               final products = productProvider.products;
                               var currentProductName =
                                   _itemProductNamesByProduct[originalProductName] ??
@@ -1316,7 +1398,20 @@ class _TransactionEditDialogState extends State<_TransactionEditDialog> {
                                   },
                                 ),
                               );
-                            },
+                                  },
+                                ),
+                              ),
+                              IconButton(
+                                icon: const Icon(
+                                  Icons.delete_outline,
+                                  color: Colors.red,
+                                ),
+                                iconSize: 20,
+                                tooltip: 'Hapus produk',
+                                onPressed: () =>
+                                    _confirmRemoveProduct(originalProductName),
+                              ),
+                            ],
                           ),
                           const SizedBox(height: 8),
                           Row(
@@ -1618,6 +1713,10 @@ class _TransactionEditDialogState extends State<_TransactionEditDialog> {
                       originalProductName,
                       newQuantity,
                     ) {
+                      // 🆕 BUG-03: rows removed in the dialog are not saved.
+                      if (_deletedProductKeys.contains(originalProductName)) {
+                        return;
+                      }
                       final originalItemIds =
                           _itemIdsByProduct[originalProductName] ?? [];
                       if (originalItemIds.isEmpty) {
@@ -1682,6 +1781,12 @@ class _TransactionEditDialogState extends State<_TransactionEditDialog> {
                         ),
                       );
                     }
+
+                    // 🆕 BUG-03: stored rows removed in this dialog.
+                    final deletedItemIds = saleItemIdsForRemovedRows(
+                      removedOriginalNames: _deletedProductKeys,
+                      itemIdsByProduct: _itemIdsByProduct,
+                    );
 
                     // 🛡️ BUG-02: re-check against fresh stock before writing.
                     // Fail-open: a failed query (null) skips the check.
@@ -1780,7 +1885,7 @@ class _TransactionEditDialogState extends State<_TransactionEditDialog> {
                       isEdited: true,
                       editedAt: DateTime.now(),
                     );
-                    widget.onSave(updatedSale);
+                    widget.onSave(updatedSale, deletedItemIds);
                   },
                   child: const Text('Simpan'),
                 ),
