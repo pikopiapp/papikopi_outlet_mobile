@@ -50,4 +50,40 @@ void main() {
       expect(ids, isEmpty);
     });
   });
+
+  group('editedSaleProfit', () {
+    test('subtracts the stored bonus like the web edit route', () {
+      // 100.000 − 30.000 HPP − 5.000 bonus.
+      expect(
+        editedSaleProfit(
+          totalAmount: 100000,
+          totalHpp: 30000,
+          bonusAmount: 5000,
+        ),
+        65000,
+      );
+    });
+
+    test('equals total minus HPP when the sale carried no bonus', () {
+      expect(
+        editedSaleProfit(
+          totalAmount: 50000,
+          totalHpp: 20000,
+          bonusAmount: 0,
+        ),
+        30000,
+      );
+    });
+
+    test('stays negative for a GRATIS edit with a stored bonus', () {
+      expect(
+        editedSaleProfit(
+          totalAmount: 0,
+          totalHpp: 12000,
+          bonusAmount: 3000,
+        ),
+        -15000,
+      );
+    });
+  });
 }

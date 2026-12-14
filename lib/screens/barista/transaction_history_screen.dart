@@ -1865,7 +1865,13 @@ class _TransactionEditDialogState extends State<_TransactionEditDialog> {
                       0.0,
                       (sum, item) => sum + item.totalHpp,
                     );
-                    final newProfit = newTotalAmount - newTotalHpp;
+                    // Keep the stored bonus and subtract it, matching the web
+                    // edit route so phone edits stop overstating profit.
+                    final newProfit = editedSaleProfit(
+                      totalAmount: newTotalAmount,
+                      totalHpp: newTotalHpp,
+                      bonusAmount: widget.transaction.totalBonus,
+                    );
 
                     // Create updated sale
                     final updatedSale = Sale(

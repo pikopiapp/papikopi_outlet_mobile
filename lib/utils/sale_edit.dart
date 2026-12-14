@@ -27,3 +27,17 @@ List<String> saleItemIdsForRemovedRows({
   }
   return ids.toList();
 }
+
+/// Profit to store when an edited sale is saved.
+///
+/// Mirrors the web edit route (`app/api/sales/edit/route.ts`): the bonus stored
+/// on the sale is a cost of that sale, so profit = total − HPP − bonus. The
+/// dialog used to omit the bonus, overstating profit for every edited phone
+/// sale.
+double editedSaleProfit({
+  required double totalAmount,
+  required double totalHpp,
+  required double bonusAmount,
+}) {
+  return totalAmount - totalHpp - bonusAmount;
+}
