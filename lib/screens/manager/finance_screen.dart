@@ -2499,7 +2499,7 @@ class _FinanceScreenState extends State<FinanceScreen>
           final totalBonus = bonusData.totalBonus;
 
           // Calculate meal allowance
-          final mealAllowance = salesAmount >= 300000 ? 34000.0 : 25000.0;
+          final mealAllowance = calculateMealAllowance(salesAmount);
           final totalWage = totalBonus + mealAllowance;
 
           if (depositStatus == 'approved' || depositStatus == 'Approved') {
@@ -2595,7 +2595,7 @@ class _FinanceScreenState extends State<FinanceScreen>
                 final totalBonus = bonusData.totalBonus;
 
                 // Calculate meal allowance
-                final mealAllowance = salesAmount >= 300000 ? 34000.0 : 25000.0;
+                final mealAllowance = calculateMealAllowance(salesAmount);
                 final totalWage = totalBonus + mealAllowance;
 
                 final statusColor = depositStatus == 'approved'
@@ -2845,7 +2845,7 @@ class _FinanceScreenState extends State<FinanceScreen>
     final isHolidayDate = SupabaseService().isHolidaySync(dateTime);
     final bonusData = calculateBonus(salesAmount, isHoliday: isHolidayDate);
     final totalBonus = bonusData.totalBonus;
-    final mealAllowance = salesAmount >= 300000 ? 34000.0 : 25000.0;
+    final mealAllowance = calculateMealAllowance(salesAmount);
     final totalWage = totalBonus + mealAllowance;
 
     // Format date

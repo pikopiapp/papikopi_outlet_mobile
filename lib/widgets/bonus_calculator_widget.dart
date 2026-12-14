@@ -239,9 +239,9 @@ class _BonusCalculatorWidgetState extends State<BonusCalculatorWidget> {
                     ),
                     const SizedBox(height: 12),
                     (() {
-                      final mealAllowance = _result!.omset >= 300000
-                          ? 34000.0
-                          : 25000.0;
+                      final mealAllowance = calculateMealAllowance(
+                        _result!.omset,
+                      );
                       final totalWage = _result!.totalBonus + mealAllowance;
 
                       return Column(

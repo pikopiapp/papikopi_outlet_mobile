@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../services/supabase_service.dart';
 import '../../theme/thema.dart';
+import '../../utils/bonus_calculator.dart';
 import '../../utils/holiday_detector.dart';
 
 // Helper function to format Rupiah
@@ -127,7 +128,9 @@ class _BaristaPaymentScreenState extends State<BaristaPaymentScreen> {
     int freeCount,
   ) {
     double omset = cashAmount + qrisAmount; // Total omset (excluding free)
-    double mealAllowance = omset >= 300000 ? 34000 : 25000;
+    // Shared calculator: Rp 0 at zero omset, Rp 25.000 / Rp 34.000 otherwise.
+    // The hand-rolled version charged Rp 25.000 on a day with no sales.
+    double mealAllowance = calculateMealAllowance(omset);
     double bonusAmount = 0.0;
 
     // Check if selected date is a holiday or weekend
