@@ -254,32 +254,26 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen>
             );
 
         if (isNewItem) {
-          try {
-            await _supabase.client.from('sale_items').insert({
-              'sale_id': item.saleId,
-              'product_id': item.productId,
-              'quantity': item.quantity,
-              'price': item.unitPrice,
-              'hpp': item.hpp,
-              'created_at': DateTime.now().toIso8601String(),
-            });
-          } catch (e) {
-            // intentionally left empty - best-effort item insert
-          }
+          // Let a server-side stock rejection reach the outer catch instead of
+          // reporting a silent success.
+          await _supabase.client.from('sale_items').insert({
+            'sale_id': item.saleId,
+            'product_id': item.productId,
+            'quantity': item.quantity,
+            'price': item.unitPrice,
+            'hpp': item.hpp,
+            'created_at': DateTime.now().toIso8601String(),
+          });
         } else {
-          try {
-            await _supabase.client
-                .from('sale_items')
-                .update({
-                  'product_id': item.productId,
-                  'quantity': item.quantity,
-                  'price': item.unitPrice,
-                  'hpp': item.hpp,
-                })
-                .eq('id', item.id);
-          } catch (e) {
-            // intentionally left empty - best-effort item update
-          }
+          await _supabase.client
+              .from('sale_items')
+              .update({
+                'product_id': item.productId,
+                'quantity': item.quantity,
+                'price': item.unitPrice,
+                'hpp': item.hpp,
+              })
+              .eq('id', item.id);
         }
       }
 
@@ -303,6 +297,9 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen>
         );
       }
     } catch (e) {
+      // A server stock rejection can leave earlier single-row writes applied;
+      // reload so the list shows what actually reached the database.
+      await _loadTransactions();
       if (mounted) {
         ScaffoldMessenger.of(
           context,
