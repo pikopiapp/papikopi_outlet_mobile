@@ -31,7 +31,10 @@ class _ShowcaseAllocationScreenState extends State<ShowcaseAllocationScreen> {
 
   String? _selectedOutletId;
   late DateTime _selectedDate;
-  int _businessDayStartHour = 21;
+  // Fallback only when an outlet row lacks its start hour; every outlet
+  // currently has 4. The old settings fetch (public.settings does not exist)
+  // and its 21-hour default were dead code that logged PGRST205 on every open.
+  int _businessDayStartHour = 4;
 
   bool _isLoading = true;
   bool _isSubmitting = false;
@@ -74,7 +77,6 @@ class _ShowcaseAllocationScreenState extends State<ShowcaseAllocationScreen> {
     // Load temp data first
     await _loadTempAllocations();
 
-    await _fetchSettings();
     await _fetchOutlets();
 
     // Load saved outlet selection
@@ -183,19 +185,6 @@ class _ShowcaseAllocationScreenState extends State<ShowcaseAllocationScreen> {
       );
     } catch (e) {
       debugPrint('[ShowcaseAllocationScreen] Error saving temp data: $e');
-    }
-  }
-
-  Future<void> _fetchSettings() async {
-    try {
-      final settings = await _supabaseService.getSettings();
-      if (settings != null && settings['businessDayStartHour'] != null) {
-        setState(() {
-          _businessDayStartHour = settings['businessDayStartHour'] as int;
-        });
-      }
-    } catch (e) {
-      // Use default value
     }
   }
 

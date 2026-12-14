@@ -4705,26 +4705,6 @@ class SupabaseService {
     }
   }
 
-  /// Get settings including business day start hour
-  Future<Map<String, dynamic>?> getSettings() async {
-    if (!_isInitialized) {
-      return null;
-    }
-
-    try {
-      final response = await _client
-          .from('settings')
-          .select('*')
-          .limit(1)
-          .single();
-
-      return response;
-    } catch (e) {
-      print('Error fetching settings: $e');
-      return null;
-    }
-  }
-
   /// Fetch assignments for a specific outlet and date range
   Future<List<Map<String, dynamic>>> fetchAssignmentsForOutlet({
     required String outletId,
